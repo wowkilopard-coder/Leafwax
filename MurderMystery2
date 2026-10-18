@@ -12,7 +12,7 @@ local LocalPlayer = Players.LocalPlayer
 local coinFarmEnabled = false
 local collectedCoins = {}
 
-local startCFrame = workspace.RegularLobby.MainLobby.Parts:GetChildren()[175].CFrame
+local startCFrame = workspace.Lobby.Lobby.Cauldron.Cauldron.CFrame
 
 local function getRoot()
 	local character = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
@@ -420,7 +420,7 @@ end)
 ManualTab.Create:Button("Teleport to Spawn", function()
     local character = game.Players.LocalPlayer.Character
     if character and character:FindFirstChild("HumanoidRootPart") then
-        character.HumanoidRootPart.CFrame = workspace.RegularLobby.MainLobby.Parts:GetChildren()[175].CFrame
+        character.HumanoidRootPart.CFrame = workspace.Lobby.Lobby.Cauldron.Cauldron.CFrame
     end
 end)
 
@@ -428,9 +428,6 @@ end)
 -- Teleport to Game
 -- ======================
 
--- ======================
--- Teleport to Game
--- ======================
 
 ManualTab.Create:Button("Teleport to Game", function()
 
