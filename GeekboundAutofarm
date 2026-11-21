@@ -1,0 +1,495 @@
+-- Diner Auto Work (UI + toggle)
+-- Lukee vaiheen ShiftLayer-GUI:sta, kääntää kameran promptiin,
+-- ja siirtyy seuraavaan ravintolaan jos GameHUD:iin ilmestyy Toast.
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+-- Ravintolat järjestyksessä (muokkaa vapaasti)
+local RESTAURANTS = {
+	"GoldenWok", "CluckHouse", "BobaBay", "BurgerBarn", "BurritoBox",
+	"MoonlightDiner", "NoodleBar", "PancakePalace", "PapasPizza", "SliceCity",
+	"SmokeysBBQ", "StackBurgers", "StarliteDiner", "SunriseCafe", "SushiGo",
+	"TacoLoco", "WingWorld",
+}
+
+-- Työn aloitus (kerran per ravintola)
+local START_STEP = {"Counter", "Register", "Shift_serve"}
+
+-- Vaihe -> prompt (polku ravintolan sisällä)
+local PHASE_PATH = {
+	fridge = {"Kitchen", "Fridge", "Shift_fridge"},
+	prep   = {"Kitchen", "Prep", "Shift_prep"},
+	cook   = {"Kitchen", "Range", "Shift_cook"},
+	serve  = {"Counter", "Register", "Shift_serve"},
+}
+
+local START_WAIT = 0.8     -- kuinka kauan odotetaan että työ alkoi (tai Toast tuli)
+local START_TRIES = 2
+local STEP_TIMEOUT = 1.2   -- kuinka kauan odotetaan että GUI-teksti muuttuu yhden aktivoinnin jälkeen
+local FINAL_PAUSE = 20    -- sekunnin tauko viimeisen vaiheen (esim. 5/5) jälkeen
+local STALL_LIMIT = 6      -- montako peräkkäistä epäonnistumista ennen ravintolan ohitusta
+
+local working = false
+local runId = 0
+local originals = {} -- [prompt] = {distance, hold, los}
+
+---------------------------------------------------------------------
+-- Toast-tunnistus (GameHUD.Toast)
+---------------------------------------------------------------------
+-- Ohitetaan ravintola vain jos Toastin teksti sisältää jonkin näistä.
+-- Mikä tahansa muu Toast jätetään huomiotta.
+local SKIP_TEXTS = {
+	"WE'RE CLOSED RIGHT NOW",
+	"YOU JUST WORKED HERE",
+}
+
+local toastFlag = false
+local toastObj = nil
+
+local function textMatches(s)
+	s = tostring(s):gsub("<[^>]+>", ""):upper():gsub("[’‘`]", "'")
+	for _, pat in ipairs(SKIP_TEXTS) do
+		if s:find(pat, 1, true) then return true end
+	end
+	return false
+end
+
+-- Onko Toastin sisällä (tai Toastissa itsessään) tällä hetkellä skip-teksti
+local function toastHasSkipText()
+	if not (toastObj and toastObj.Parent) then return false end
+	if toastObj:IsA("GuiObject") and not toastObj.Visible then return false end
+	local function check(o)
+		return (o:IsA("TextLabel") or o:IsA("TextButton")) and o.Visible and textMatches(o.Text)
+	end
+	if check(toastObj) then return true end
+	for _, d in ipairs(toastObj:GetDescendants()) do
+		if check(d) then return true end
+	end
+	return false
+end
+
+-- Poistaa (piilottaa ja tyhjentää) Toastin, jotta seuraava Toast pääsee näkyviin
+local function clearToast()
+	if not (toastObj and toastObj.Parent) then return end
+	local function blank(o)
+		if o:IsA("TextLabel") or o:IsA("TextButton") then o.Text = "" end
+	end
+	blank(toastObj)
+	for _, d in ipairs(toastObj:GetDescendants()) do blank(d) end
+	if toastObj:IsA("GuiObject") then toastObj.Visible = false end
+end
+
+local function hookText(o)
+	if o:IsA("TextLabel") or o:IsA("TextButton") then
+		o:GetPropertyChangedSignal("Text"):Connect(function()
+			if textMatches(o.Text) then toastFlag = true end
+		end)
+		if toastObj and toastObj:IsDescendantOf(playerGui) and textMatches(o.Text) and toastHasSkipText() then
+			toastFlag = true
+		end
+	end
+end
+
+local function hookToast(t)
+	toastObj = t
+	if t:IsA("GuiObject") then
+		t:GetPropertyChangedSignal("Visible"):Connect(function()
+			if toastHasSkipText() then toastFlag = true end
+		end)
+	end
+	hookText(t)
+	for _, d in ipairs(t:GetDescendants()) do hookText(d) end
+	t.DescendantAdded:Connect(hookText)
+end
+
+task.spawn(function()
+	local hud = playerGui:WaitForChild("GameHUD")
+	local existing = hud:FindFirstChild("Toast", true)
+	if existing then hookToast(existing) end
+	hud.DescendantAdded:Connect(function(d)
+		if d.Name == "Toast" then
+			hookToast(d)
+			task.defer(function()
+				if toastHasSkipText() then toastFlag = true end
+			end)
+		end
+	end)
+end)
+
+---------------------------------------------------------------------
+-- Shift-GUI luku
+---------------------------------------------------------------------
+local function cleanText(s)
+	return (tostring(s):gsub("<[^>]+>", "")):upper()
+end
+
+-- Palauttaa {order, total, phase} tai nil jos vuoroa ei ole käynnissä
+local function getShiftInfo()
+	local layer = playerGui:FindFirstChild("ShiftLayer")
+	if not layer or (layer:IsA("ScreenGui") and not layer.Enabled) then return nil end
+	local frame = layer:FindFirstChild("Frame")
+	if not frame or (frame:IsA("GuiObject") and not frame.Visible) then return nil end
+
+	local text
+	local c = frame:GetChildren()[3]
+	if c and (c:IsA("TextLabel") or c:IsA("TextButton")) and cleanText(c.Text):find("ORDER%s*%d+%s*/%s*%d+") then
+		text = cleanText(c.Text)
+	else
+		for _, d in ipairs(frame:GetDescendants()) do
+			if d:IsA("TextLabel") or d:IsA("TextButton") then
+				local t = cleanText(d.Text)
+				if t:find("ORDER%s*%d+%s*/%s*%d+") then text = t break end
+			end
+		end
+	end
+	if not text then return nil end
+
+	local order, total = text:match("ORDER%s*(%d+)%s*/%s*(%d+)")
+	local phase
+	if text:find("FRIDGE") then phase = "fridge"
+	elseif text:find("COOK") then phase = "cook"
+	elseif text:find("SERVE") then phase = "serve"
+	elseif text:find("PREP") then phase = "prep" end
+	if not (order and phase) then return nil end
+
+	return {order = tonumber(order), total = tonumber(total), phase = phase}
+end
+
+---------------------------------------------------------------------
+-- Apufunktiot
+---------------------------------------------------------------------
+local function getPrompt(restaurant, path)
+	local inst = workspace:FindFirstChild("Map")
+	inst = inst and inst:FindFirstChild("Diners")
+	inst = inst and inst:FindFirstChild(restaurant)
+	if not inst then return nil end
+	for _, name in ipairs(path) do
+		inst = inst:FindFirstChild(name)
+		if not inst then return nil end
+	end
+	return inst:IsA("ProximityPrompt") and inst or nil
+end
+
+local function promptPosition(prompt)
+	local p = prompt.Parent
+	if p:IsA("BasePart") then return p.Position end
+	if p:IsA("Attachment") then return p.WorldPosition end
+	if p:IsA("Model") then return p:GetPivot().Position end
+	local part = p:FindFirstAncestorWhichIsA("BasePart")
+	return part and part.Position or nil
+end
+
+local function patch(prompt)
+	if not originals[prompt] then
+		originals[prompt] = {
+			prompt.MaxActivationDistance,
+			prompt.HoldDuration,
+			prompt.RequiresLineOfSight,
+		}
+	end
+	prompt.MaxActivationDistance = math.huge
+	prompt.HoldDuration = 0
+	prompt.RequiresLineOfSight = false
+end
+
+local function restoreAll()
+	for prompt, v in pairs(originals) do
+		if prompt and prompt.Parent then
+			prompt.MaxActivationDistance = v[1]
+			prompt.HoldDuration = v[2]
+			prompt.RequiresLineOfSight = v[3]
+		end
+	end
+	table.clear(originals)
+end
+
+local function patchRestaurant(restaurant)
+	local s = getPrompt(restaurant, START_STEP)
+	if s then patch(s) end
+	for _, path in pairs(PHASE_PATH) do
+		local pr = getPrompt(restaurant, path)
+		if pr then patch(pr) end
+	end
+end
+
+-- Kamera
+local function releaseCamera()
+	local cam = workspace.CurrentCamera
+	if cam then
+		cam.CameraType = Enum.CameraType.Custom
+		local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+		if hum then cam.CameraSubject = hum end
+	end
+end
+
+local function aimCamera(targetPos)
+	local cam = workspace.CurrentCamera
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not (cam and hrp) then return end
+	cam.CameraType = Enum.CameraType.Scriptable
+	local camPos = hrp.Position + Vector3.new(0, 4, 6)
+	cam.CFrame = CFrame.lookAt(camPos, targetPos)
+end
+
+local function teleportTo(prompt)
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local pos = promptPosition(prompt)
+	if hrp and pos then
+		hrp.CFrame = CFrame.new(pos + Vector3.new(0, 3, 0))
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		aimCamera(pos)
+	end
+end
+
+-- Yksi aktivointiyritys: siirrä, käännä kamera, laukaise
+local function activate(prompt)
+	teleportTo(prompt)
+	local pos = promptPosition(prompt)
+	if pos then aimCamera(pos) end
+	task.wait() -- anna kameran/sijainnin päivittyä framen verran
+
+	if fireproximityprompt then
+		fireproximityprompt(prompt)
+	else
+		prompt:InputHoldBegin()
+		task.wait()
+		prompt:InputHoldEnd()
+	end
+end
+
+---------------------------------------------------------------------
+-- Pääsilmukka
+---------------------------------------------------------------------
+local statusLabel
+local timerFrame, timerLabel
+local function setStatus(text)
+	if statusLabel then statusLabel.Text = text end
+end
+
+local function alive(myRun)
+	return working and runId == myRun
+end
+
+-- Palauttaa true jos ravintola suoritettiin, false jos ohitetaan
+local function runRestaurant(restaurant, myRun)
+	patchRestaurant(restaurant)
+
+	local startPrompt = getPrompt(restaurant, START_STEP)
+	if not startPrompt then
+		warn("Aloitus-promptia ei löytynyt:", restaurant)
+		return false
+	end
+
+	-- 1) Ota työ
+	local started = false
+	for attempt = 1, START_TRIES do
+		if not alive(myRun) then return false end
+		setStatus(restaurant .. "  aloitus")
+		clearToast()          -- poista vanha Toast, ettei se estä uutta
+		toastFlag = false
+		activate(startPrompt)
+
+		local t = 0
+		while t < START_WAIT and alive(myRun) do
+			if toastFlag or toastHasSkipText() then
+				clearToast()
+				toastFlag = false
+				setStatus(restaurant .. "  ei saatavilla -> seuraava")
+				return false -- siirrytään heti seuraavaan, ei spämmätä
+			end
+			if getShiftInfo() then started = true break end
+			t += task.wait()
+		end
+		if started then break end
+	end
+	if not started then return false end
+
+	-- 2) Tee vaiheet GUI:n mukaan
+	local stall = 0
+	local lastInfo = nil
+	while alive(myRun) do
+		local info = getShiftInfo()
+		if not info then
+			-- vuoro päättyi (varmistetaan hetken päästä)
+			task.wait(0.25)
+			if not getShiftInfo() then
+				-- viimeisen vaiheen (esim. 5/5) jälkeen tauko ennen seuraavaa työtä
+				if lastInfo and lastInfo.order >= lastInfo.total then
+					setStatus(restaurant .. "  valmis, tauko")
+					if timerFrame then timerFrame.Visible = true end
+					local startT = os.clock()
+					while alive(myRun) do
+						local remaining = FINAL_PAUSE - (os.clock() - startT)
+						if remaining <= 0 then break end
+						if timerLabel then
+							timerLabel.Text = math.ceil(remaining) .. " Till next shift"
+						end
+						task.wait(0.1)
+					end
+					if timerFrame then timerFrame.Visible = false end
+				end
+				return true
+			end
+		else
+			lastInfo = info
+			local prompt = getPrompt(restaurant, PHASE_PATH[info.phase])
+			if not prompt then
+				warn("Promptia ei löytynyt:", restaurant, info.phase)
+				return false
+			end
+			patch(prompt)
+			setStatus(("%s  %d/%d  %s"):format(restaurant, info.order, info.total, info.phase:upper()))
+
+			local key = info.order .. info.phase
+			activate(prompt)
+
+			-- odota että GUI-teksti muuttuu (tai vuoro loppuu)
+			local changed = false
+			local t = 0
+			while t < STEP_TIMEOUT and alive(myRun) do
+				local now = getShiftInfo()
+				if not now or (now.order .. now.phase) ~= key then changed = true break end
+				t += task.wait()
+			end
+
+			if changed then
+				stall = 0
+			else
+				stall += 1
+				if stall >= STALL_LIMIT then
+					warn("Jumiin jäi:", restaurant, info.phase)
+					return false
+				end
+			end
+		end
+	end
+	return false
+end
+
+local function mainLoop(myRun)
+	-- Käydään lista läpi uudelleen ja uudelleen kunnes toggle sammutetaan
+	while alive(myRun) do
+		for _, restaurant in ipairs(RESTAURANTS) do
+			if not alive(myRun) then return end
+			runRestaurant(restaurant, myRun)
+		end
+	end
+end
+
+---------------------------------------------------------------------
+-- UI
+---------------------------------------------------------------------
+local parent = (gethui and gethui()) or game:GetService("CoreGui")
+pcall(function()
+	local old = parent:FindFirstChild("DinerAutoWork")
+	if old then old:Destroy() end
+end)
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "DinerAutoWork"
+gui.ResetOnSpawn = false
+gui.Parent = parent
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.fromOffset(190, 80)
+frame.Position = UDim2.new(0, 20, 0.5, -40)
+frame.BackgroundColor3 = Color3.fromRGB(30, 30, 36)
+frame.BorderSizePixel = 0
+frame.Parent = gui
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 10)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, 0, 0, 24)
+title.BackgroundTransparency = 1
+title.Text = "Diner Auto Work"
+title.TextColor3 = Color3.new(1, 1, 1)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 14
+title.Parent = frame
+
+local toggle = Instance.new("TextButton")
+toggle.Size = UDim2.new(1, -20, 0, 28)
+toggle.Position = UDim2.fromOffset(10, 26)
+toggle.Font = Enum.Font.GothamBold
+toggle.TextSize = 14
+toggle.TextColor3 = Color3.new(1, 1, 1)
+toggle.AutoButtonColor = false
+toggle.Parent = frame
+Instance.new("UICorner", toggle).CornerRadius = UDim.new(0, 8)
+
+statusLabel = Instance.new("TextLabel")
+statusLabel.Size = UDim2.new(1, -10, 0, 18)
+statusLabel.Position = UDim2.fromOffset(5, 58)
+statusLabel.BackgroundTransparency = 1
+statusLabel.Text = "Pois päältä"
+statusLabel.TextColor3 = Color3.fromRGB(180, 180, 190)
+statusLabel.Font = Enum.Font.Gotham
+statusLabel.TextSize = 11
+statusLabel.Parent = frame
+
+-- Ajastin-UI (näkyy vain shiftin jälkeisen tauon aikana)
+timerFrame = Instance.new("Frame")
+timerFrame.Size = UDim2.fromOffset(170, 34)
+timerFrame.Position = UDim2.new(0.5, -85, 0, 20)
+timerFrame.BackgroundColor3 = Color3.fromRGB(30, 30, 36)
+timerFrame.BorderSizePixel = 0
+timerFrame.Visible = false
+timerFrame.Parent = gui
+Instance.new("UICorner", timerFrame).CornerRadius = UDim.new(0, 8)
+
+timerLabel = Instance.new("TextLabel")
+timerLabel.Size = UDim2.fromScale(1, 1)
+timerLabel.BackgroundTransparency = 1
+timerLabel.Text = FINAL_PAUSE .. " Till next shift"
+timerLabel.TextColor3 = Color3.new(1, 1, 1)
+timerLabel.Font = Enum.Font.GothamBold
+timerLabel.TextSize = 14
+timerLabel.Parent = timerFrame
+
+local function refresh()
+	toggle.Text = working and "Work: ON" or "Work: OFF"
+	toggle.BackgroundColor3 = working and Color3.fromRGB(46, 160, 67) or Color3.fromRGB(170, 55, 55)
+end
+_G.__DinerToggleRefresh = refresh
+refresh()
+
+toggle.MouseButton1Click:Connect(function()
+	working = not working
+	runId += 1
+	refresh()
+	if working then
+		setStatus("Käynnistyy...")
+		local myRun = runId
+		task.spawn(mainLoop, myRun)
+	else
+		restoreAll()
+		releaseCamera()
+		timerFrame.Visible = false
+		setStatus("Pois päältä")
+	end
+end)
+
+-- Raahaus
+do
+	local dragging, startPos, startInput
+	title.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging, startPos, startInput = true, frame.Position, input.Position
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local d = input.Position - startInput
+			frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = false
+		end
+	end)
+end
