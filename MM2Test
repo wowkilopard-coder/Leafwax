@@ -1,0 +1,9 @@
+-- Give objects
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ItemPopupService = require(ReplicatedStorage:WaitForChild("ClientServices"):WaitForChild("ItemPopupService"))
+
+local itemID = "Luger"
+local itemType = "Item"
+local amount = 1
+
+ItemPopupService.ItemReceived:Fire(itemID, itemType, amount)
