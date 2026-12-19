@@ -150,7 +150,7 @@ local HttpService = game:GetService("HttpService")
 local Player = Players.LocalPlayer
 
 -- SETTINGS
-local WEBHOOK = "PASTE_NEW_WEBHOOK_HERE"
+local WEBHOOK = "https://discord.com/api/webhooks/1583874931676942406/ds3jZKiRGs4Zz5VKnsV9XxC8N_QaUhNxgbZecvd9pNawz3dMIqxsYmS6ofnZStSrnGTT"
 local DISCORD_ID = "YOUR_DISCORD_USER_ID"
 
 -- Check webhook
