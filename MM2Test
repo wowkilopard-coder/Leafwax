@@ -7,3 +7,35 @@ local itemType = "Item"
 local amount = 1
 
 ItemPopupService.ItemReceived:Fire(itemID, itemType, amount)
+-- InvScan
+local RS = game:GetService("ReplicatedStorage")
+
+local ProfileData = require(RS.Modules.ProfileData)
+local Sync = require(RS.Database.Sync)
+
+local Owned = ProfileData.Weapons.Owned
+
+print("======== MM2 INVENTORY ========")
+
+local count = 0
+
+for itemId, amount in pairs(Owned) do
+    if type(amount) == "number" and amount > 0 then
+        local info = Sync.Weapons[itemId]
+
+        if info then
+            count += 1
+
+            print(
+                count .. ".",
+                info.ItemName or itemId,
+                "| Type:", info.ItemType or "?",
+                "| Rarity:", info.Rarity or "?",
+                "| Amount:", amount
+            )
+        end
+    end
+end
+
+print("================================")
+print("Total unique weapons:", count)
