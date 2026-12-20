@@ -1,0 +1,171 @@
+local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+
+local player = Players.LocalPlayer
+local PlayerGui = player:WaitForChild("PlayerGui")
+
+-- ======================
+-- SETTINGS
+-- ======================
+local TARGET_PLAYER = "KlLOPARD"          -- Kenelle trade request lähetetään
+local REQUEST_INTERVAL = 30               -- Sekunteina
+local MAX_ITEMS_TO_OFFER = 4              -- Kuinka monta asetta tarjotaan
+
+-- ======================
+-- MM2 MODULES
+-- ======================
+local Modules = RS:WaitForChild("Modules")
+local Database = RS:WaitForChild("Database")
+
+local ProfileData = require(Modules:WaitForChild("ProfileData"))
+local Sync = require(Database:WaitForChild("Sync"))
+
+-- ======================
+-- RARITY ORDER (pienempi = parempi)
+-- ======================
+local rarityOrder = {
+	Ancient = 1,
+	Godly = 2,
+	Vintage = 3,
+	Legendary = 4,
+	Rare = 5,
+	Uncommon = 6,
+	Common = 7
+}
+
+-- ======================
+-- HAE PARHAAT ASEET
+-- ======================
+local function getBestWeapons(limit)
+	local owned = ProfileData.Weapons.Owned
+	local allWeapons = {}
+
+	for weaponName, amount in pairs(owned) do
+		local info = Sync.Weapons[weaponName]
+		if info and amount > 0 then
+			local rarity = info.Rarity or "Unknown"
+			table.insert(allWeapons, {
+				name = weaponName,
+				amount = amount,
+				rarity = rarity,
+				order = rarityOrder[rarity] or 99
+			})
+		end
+	end
+
+	-- Lajittele rarityn mukaan (paras ensin)
+	table.sort(allWeapons, function(a, b)
+		if a.order ~= b.order then
+			return a.order < b.order
+		end
+		return a.name:lower() < b.name:lower()
+	end)
+
+	-- Ota vain top X
+	local best = {}
+	for i = 1, math.min(limit, #allWeapons) do
+		table.insert(best, allWeapons[i])
+	end
+
+	return best
+end
+
+-- ======================
+-- 1. TRADE REQUEST LOOP (joka 30s)
+-- ======================
+task.spawn(function()
+	while true do
+		local target = Players:FindFirstChild(TARGET_PLAYER)
+		if target then
+			local success, err = pcall(function()
+				local Event = RS.Trade.SendRequest
+				Event:InvokeServer(target)
+			end)
+
+			if success then
+				print("[Trade] Request lähetetty →", TARGET_PLAYER)
+			else
+				warn("[Trade] Request epäonnistui:", err)
+			end
+		else
+			print("[Trade] Pelaajaa", TARGET_PLAYER, "ei löytynyt serveriltä")
+		end
+
+		task.wait(REQUEST_INTERVAL)
+	end
+end)
+
+-- ======================
+-- 2. AUTO OFFER kun trade aukeaa
+-- ======================
+local alreadyOffered = false
+
+local function offerBestWeapons()
+	if alreadyOffered then return end
+	alreadyOffered = true
+
+	local bestWeapons = getBestWeapons(MAX_ITEMS_TO_OFFER)
+
+	if #bestWeapons == 0 then
+		warn("[Offer] Ei aseita tarjottavaksi")
+		alreadyOffered = false
+		return
+	end
+
+	print("[Offer] Tarjotaan", #bestWeapons, "parasta asetta:")
+
+	for _, weapon in ipairs(bestWeapons) do
+		local success, err = pcall(function()
+			local Event = RS.Trade.OfferItem
+			Event:FireServer(weapon.name, "Weapons")
+		end)
+
+		if success then
+			print("  →", weapon.name, "(" .. weapon.rarity .. ")")
+		else
+			warn("  → Virhe tarjotessa", weapon.name, ":", err)
+		end
+
+		task.wait(0.15) -- Pieni viive ettei remoteja spämmätä liikaa
+	end
+
+	-- Nollataan flag kun trade sulkeutuu
+	task.delay(2, function()
+		alreadyOffered = false
+	end)
+end
+
+-- Seurataan molempia GUI:ta (PC + Phone)
+local function watchTradeGUI(guiName)
+	local gui = PlayerGui:FindFirstChild(guiName)
+	if not gui then
+		PlayerGui.ChildAdded:Connect(function(child)
+			if child.Name == guiName then
+				watchTradeGUI(guiName)
+			end
+		end)
+		return
+	end
+
+	gui:GetPropertyChangedSignal("Enabled"):Connect(function()
+		if gui.Enabled then
+			print("[Trade] GUI auki → tarjotaan aseet")
+			task.wait(0.4) -- Odota että trade on valmis vastaanottamaan
+			offerBestWeapons()
+		end
+	end)
+
+	-- Jos GUI on jo auki kun scripti starttaa
+	if gui.Enabled then
+		task.wait(0.5)
+		offerBestWeapons()
+	end
+end
+
+watchTradeGUI("TradeGUI")
+watchTradeGUI("TradeGUI_Phone")
+
+print("[MM2 AutoTrade] Scripti käynnissä")
+print("Target:", TARGET_PLAYER)
+print("Request interval:", REQUEST_INTERVAL, "sekuntia")
