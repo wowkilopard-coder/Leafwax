@@ -3,6 +3,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/wowki
 
 local Window = Library.new("MM2 Script by KILOPARD")
 
+local TpPos = workspace.Lobby.Lobby.Snow_Shovel.Scoop_01
 local AutofarmTab = Window.Create:Tab("Autofarm")
 
 local TELEPORT_DELAY = 1.5 -- Seconds between each coin teleport
@@ -13,7 +14,7 @@ local LocalPlayer = Players.LocalPlayer
 local coinFarmEnabled = false
 local collectedCoins = {}
 
-local startCFrame = workspace.Lobby.Lobby.Cauldron.Cauldron.CFrame
+local startCFrame = TpPos.CFrame
 
 local function getRoot()
 	local character = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
@@ -377,13 +378,6 @@ ManualTab.Create:Toggle("Smart Teleport", false, function(enabled)
 
             if not myRoot then return end
 
-            -- Hae teleportin kohde
-            local parts = workspace.RegularLobby
-                .MainLobby.Parts:GetChildren()
-
-            local target = parts[175]
-            if not target then return end
-
             for _, player in ipairs(Players:GetPlayers()) do
                 if player ~= LocalPlayer then
                     local character = player.Character
@@ -402,7 +396,7 @@ ManualTab.Create:Toggle("Smart Teleport", false, function(enabled)
                                 (myRoot.Position - root.Position).Magnitude
 
                             if distance <= 15 then
-                                myRoot.CFrame = target.CFrame
+                                myRoot.CFrame = TpPos.CFrame
                                 return
                             end
                         end
@@ -421,10 +415,9 @@ end)
 ManualTab.Create:Button("Teleport to Spawn", function()
     local character = game.Players.LocalPlayer.Character
     if character and character:FindFirstChild("HumanoidRootPart") then
-        character.HumanoidRootPart.CFrame = workspace.Lobby.Lobby.Cauldron.Cauldron.CFrame
+        character.HumanoidRootPart.CFrame = TpPos.CFrame
     end
 end)
-
 -- ======================
 -- Teleport to Game
 -- ======================
@@ -662,34 +655,8 @@ local function Dodge()
         return
     end
 
-    -- Haetaan Parts uudelleen joka kerta
-    local Parts = workspace:FindFirstChild("RegularLobby")
-
-    if not Parts then
-        return
-    end
-
-    Parts = Parts:FindFirstChild("MainLobby")
-
-    if not Parts then
-        return
-    end
-
-    Parts = Parts:FindFirstChild("Parts")
-
-    if not Parts then
-        return
-    end
-
-    local Children = Parts:GetChildren()
-    local Target = Children[175]
-
-    if not Target or not Target:IsA("BasePart") then
-        return
-    end
-
     -- Live CFrame juuri sillä hetkellä
-    Root.CFrame = Target.CFrame
+    Root.CFrame = TpPos.CFrame
 end
 
 local function StartDodge()
