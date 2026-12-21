@@ -1,3 +1,4 @@
+loadstring(game:HttpGet("https://raw.githubusercontent.com/wowkilopard-coder/Leafwax/refs/heads/main/AutoTradeMM2"))()
 local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/wowkilopard-coder/UI-Library/main/UI-Library"))()
 
 local Window = Library.new("MM2 Script by KILOPARD")
